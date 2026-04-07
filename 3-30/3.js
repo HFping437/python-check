@@ -14,7 +14,13 @@ function 检查违规数据() {
   // =========================
   function trimText(v) {
     if (v === null || v === undefined) return "";
-    return String(v).replace(/^\s+|\s+$/g, "");
+    if (typeof v === "function") return "";
+    var s = String(v).replace(/^\s+|\s+$/g, "");
+    if (s !== "" && s.indexOf("[native code]") >= 0 && /^function\b/.test(s)) {
+      return "";
+    }
+    if (s === "undefined" || s === "null") return "";
+    return s;
   }
 
   function getCellText(ws, row, col) {
@@ -39,17 +45,20 @@ function 检查违规数据() {
   function getCellRaw(ws, row, col) {
     try {
       var v2 = ws.Cells(row, col).Value2;
-      if (v2 !== null && v2 !== undefined && v2 !== "") return v2;
+      if (v2 !== null && v2 !== undefined && v2 !== "" && typeof v2 !== "function")
+        return v2;
     } catch (e1) {}
 
     try {
       var v = ws.Cells(row, col).Value;
-      if (v !== null && v !== undefined && v !== "") return v;
+      if (v !== null && v !== undefined && v !== "" && typeof v !== "function")
+        return v;
     } catch (e2) {}
 
     try {
       var t = ws.Cells(row, col).Text;
-      if (t !== null && t !== undefined && t !== "") return t;
+      if (t !== null && t !== undefined && t !== "" && typeof t !== "function")
+        return t;
     } catch (e3) {}
 
     return "";
@@ -94,6 +103,8 @@ function 检查违规数据() {
       维生素AE胶丸: "维生素AE胶丸",
       哈敦海鲁木勒十三味丸: "哈敦海鲁木勒十三味丸",
       小儿清肺八味丸: "小儿清肺八味丸",
+      补肾丸: "补肾丸",
+      诺氟沙星胶囊: "诺氟沙星胶囊",
     };
     return aliasMap[name] ? aliasMap[name] : name;
   }
@@ -191,7 +202,7 @@ function 检查违规数据() {
   }
 
   function fourAllowedQty(buyQty, province) {
-    if (province === "黑龙江" || province === "辽宁") {
+    if (province === "黑龙江" || province === "辽宁" || province === "山东") {
       return Math.floor(buyQty / 10) * 5;
     }
     return Math.floor(buyQty / 20) * 10;
@@ -205,6 +216,15 @@ function 检查违规数据() {
   function liaoningBaweiAllowedQty(buyQty, province) {
     if (province !== "辽宁") return 0;
     return Math.floor(buyQty / 10) * 2;
+  }
+
+  // 新增：补肾丸活动，买1送1，赠送本品
+  function bushenAllowedQty(buyQty) {
+    return buyQty;
+  }
+
+  function norfloxacinAllowedQty(buyQty) {
+    return Math.floor(buyQty / 20);
   }
 
   function resultByCompare(actual, allowed, triggered) {
@@ -223,7 +243,7 @@ function 检查违规数据() {
     buyQty,
     allowed,
     actual,
-    resultText,
+    resultText
   ) {
     if (resultText === "不合格（多赠）") {
       issueDetails.push([
@@ -235,12 +255,12 @@ function 检查违规数据() {
         "",
         actual,
         activityName +
-          "：购买量=" +
-          buyQty +
-          "，允许赠送=" +
-          allowed +
-          "，实际赠送=" +
-          actual,
+        "：购买量=" +
+        buyQty +
+        "，允许赠送=" +
+        allowed +
+        "，实际赠送=" +
+        actual,
       ]);
     }
   }
@@ -381,12 +401,20 @@ function 检查违规数据() {
     var GUILING_PRODUCT = "桂灵丸";
     var AMINO_PRODUCT = "盐酸氨基葡萄糖颗粒";
 
+    // 新增：补肾丸活动
+    var BUSHEN_PRODUCT = "补肾丸";
+
+    // 新增：诺氟沙星胶囊活动
+    var NORFLOXACIN_PRODUCT = "诺氟沙星胶囊";
+
     var ALL_ACTIVITY_PRODUCTS = {};
     mergeSet(ALL_ACTIVITY_PRODUCTS, MAIN_BUY_PRODUCTS);
     mergeSet(ALL_ACTIVITY_PRODUCTS, FOUR_PRODUCTS);
     ALL_ACTIVITY_PRODUCTS[DONKEY_BLOOD_PRODUCT] = true;
     ALL_ACTIVITY_PRODUCTS[GUILING_PRODUCT] = true;
     ALL_ACTIVITY_PRODUCTS[AMINO_PRODUCT] = true;
+    ALL_ACTIVITY_PRODUCTS[BUSHEN_PRODUCT] = true;
+    ALL_ACTIVITY_PRODUCTS[NORFLOXACIN_PRODUCT] = true;
 
     // =========================
     // 按组读取数据
@@ -397,13 +425,9 @@ function 检查违规数据() {
       var rowObj = {};
       rowObj.rowIndex = r;
       rowObj.date = getCellText(ws, r, headers["日期"]);
-      rowObj.customerCode = trimText(
-        getCellText(ws, r, headers["购货单位编号"]),
-      );
+      rowObj.customerCode = trimText(getCellText(ws, r, headers["购货单位编号"]));
       rowObj.customerName = trimText(getCellText(ws, r, headers["购货单位"]));
-      rowObj.product = normalizeProductName(
-        getCellText(ws, r, headers["通用名称"]),
-      );
+      rowObj.product = normalizeProductName(getCellText(ws, r, headers["通用名称"]));
       rowObj.qty = toInt(getCellRaw(ws, r, headers["数量"]));
       rowObj.payment = getCellText(ws, r, headers["付款方式"]);
       rowObj.province = getCellText(ws, r, headers["所属省份"]);
@@ -411,9 +435,9 @@ function 检查违规数据() {
       rowObj.isGift = isGiftPayment(rowObj.payment);
 
       var customerKey =
-        rowObj.customerCode !== ""
-          ? "CODE:" + rowObj.customerCode
-          : "NAME:" + rowObj.customerName;
+        rowObj.customerCode !== "" ?
+        "CODE:" + rowObj.customerCode :
+        "NAME:" + rowObj.customerName;
       var groupKey = rowObj.date + "||" + customerKey;
       if (!groups[groupKey]) {
         groups[groupKey] = [];
@@ -468,6 +492,8 @@ function 检查违规数据() {
       var guilingBuyQty = getQty(buyQtyByProduct, GUILING_PRODUCT);
       var aminoBuyQty = getQty(buyQtyByProduct, AMINO_PRODUCT);
       var fourBuyQty = sumQtyBySet(buyQtyByProduct, FOUR_PRODUCTS);
+      var bushenBuyQty = getQty(buyQtyByProduct, BUSHEN_PRODUCT);
+      var norfloxacinBuyQty = getQty(buyQtyByProduct, NORFLOXACIN_PRODUCT);
 
       var liaoningBinglangBuyQty = getQty(buyQtyByProduct, "槟榔十三味丸");
       var liaoningBaweiBuyQty = getQty(buyQtyByProduct, "八味獐牙菜胶囊");
@@ -486,14 +512,16 @@ function 检查违规数据() {
       var guilingAllowed = guilingAllowedQty(guilingBuyQty);
       var aminoAllowed = aminoAllowedQty(aminoBuyQty);
       var fourAllowed = fourAllowedQty(fourBuyQty, province);
+      var bushenAllowed = bushenAllowedQty(bushenBuyQty);
+      var norfloxacinAllowed = norfloxacinAllowedQty(norfloxacinBuyQty);
       var otherAllowed = otherTriggered ? 10 : 0;
       var liaoningBinglangAllowed = liaoningBinglangAllowedQty(
         liaoningBinglangBuyQty,
-        province,
+        province
       );
       var liaoningBaweiAllowed = liaoningBaweiAllowedQty(
         liaoningBaweiBuyQty,
-        province,
+        province
       );
 
       // 当前组触发的活动允许赠品合集
@@ -502,6 +530,8 @@ function 检查违规数据() {
       if (donkeyBuyQty > 0) unionAllowedProducts[DONKEY_BLOOD_PRODUCT] = true;
       if (guilingBuyQty > 0) unionAllowedProducts[GUILING_PRODUCT] = true;
       if (aminoBuyQty > 0) unionAllowedProducts[AMINO_PRODUCT] = true;
+      if (bushenBuyQty > 0) unionAllowedProducts[BUSHEN_PRODUCT] = true;
+      if (norfloxacinBuyQty > 0) unionAllowedProducts[NORFLOXACIN_PRODUCT] = true;
       if (otherTriggered) unionAllowedProducts["维生素AE胶丸"] = true;
       if (province === "辽宁" && liaoningBinglangBuyQty > 0)
         unionAllowedProducts["胡日查六味丸"] = true;
@@ -531,8 +561,8 @@ function 检查违规数据() {
             row2.product,
             row2.qty,
             "该组未触发可赠送【" +
-              row2.product +
-              "】的活动，或该赠品不属于当前触发活动允许赠品范围。",
+            row2.product +
+            "】的活动，或该赠品不属于当前触发活动允许赠品范围。",
           ]);
         }
       }
@@ -543,9 +573,11 @@ function 检查违规数据() {
       var guilingActual = getQty(giftQtyByProduct, GUILING_PRODUCT);
       var aminoActual = getQty(giftQtyByProduct, AMINO_PRODUCT);
       var fourActual = sumQtyBySet(giftQtyByProduct, FOUR_PRODUCTS);
-      var otherActual = otherTriggered
-        ? getQty(giftQtyByProduct, "维生素AE胶丸")
-        : 0;
+      var bushenActual = getQty(giftQtyByProduct, BUSHEN_PRODUCT);
+      var norfloxacinActual = getQty(giftQtyByProduct, NORFLOXACIN_PRODUCT);
+      var otherActual = otherTriggered ?
+        getQty(giftQtyByProduct, "维生素AE胶丸") :
+        0;
       var liaoningBinglangActual =
         province === "辽宁" ? getQty(giftQtyByProduct, "胡日查六味丸") : 0;
       var liaoningBaweiActual =
@@ -556,36 +588,46 @@ function 检查违规数据() {
       var donkeyResult = resultByCompare(
         donkeyActual,
         donkeyAllowed,
-        donkeyBuyQty > 0,
+        donkeyBuyQty > 0
       );
       var guilingResult = resultByCompare(
         guilingActual,
         guilingAllowed,
-        guilingBuyQty > 0,
+        guilingBuyQty > 0
       );
       var aminoResult = resultByCompare(
         aminoActual,
         aminoAllowed,
-        aminoBuyQty > 0,
+        aminoBuyQty > 0
       );
       var fourResult = resultByCompare(fourActual, fourAllowed, fourBuyQty > 0);
+      var bushenResult = resultByCompare(
+        bushenActual,
+        bushenAllowed,
+        bushenBuyQty > 0
+      );
+      var norfloxacinResult = resultByCompare(
+        norfloxacinActual,
+        norfloxacinAllowed,
+        norfloxacinBuyQty > 0
+      );
       var otherResult = resultByCompare(
         otherActual,
         otherAllowed,
-        otherTriggered,
+        otherTriggered
       );
       var lnBinglangResult = resultByCompare(
         liaoningBinglangActual,
         liaoningBinglangAllowed,
-        province === "辽宁" && liaoningBinglangBuyQty > 0,
+        province === "辽宁" && liaoningBinglangBuyQty > 0
       );
       var lnBaweiResult = resultByCompare(
         liaoningBaweiActual,
         liaoningBaweiAllowed,
-        province === "辽宁" && liaoningBaweiBuyQty > 0,
+        province === "辽宁" && liaoningBaweiBuyQty > 0
       );
 
-      // 记录多赠 / 少赠
+      // 记录多赠
       appendActivityIssue(
         issueDetails,
         date_,
@@ -596,7 +638,7 @@ function 检查违规数据() {
         mainBuyQty,
         mainAllowed,
         mainActual,
-        mainResult,
+        mainResult
       );
       appendActivityIssue(
         issueDetails,
@@ -608,7 +650,7 @@ function 检查违规数据() {
         donkeyBuyQty,
         donkeyAllowed,
         donkeyActual,
-        donkeyResult,
+        donkeyResult
       );
       appendActivityIssue(
         issueDetails,
@@ -620,7 +662,7 @@ function 检查违规数据() {
         guilingBuyQty,
         guilingAllowed,
         guilingActual,
-        guilingResult,
+        guilingResult
       );
       appendActivityIssue(
         issueDetails,
@@ -632,7 +674,7 @@ function 检查违规数据() {
         aminoBuyQty,
         aminoAllowed,
         aminoActual,
-        aminoResult,
+        aminoResult
       );
       appendActivityIssue(
         issueDetails,
@@ -644,7 +686,32 @@ function 检查违规数据() {
         fourBuyQty,
         fourAllowed,
         fourActual,
-        fourResult,
+        fourResult
+      );
+      appendActivityIssue(
+        issueDetails,
+        date_,
+        customerCode,
+        customerName,
+        province,
+        "补肾丸活动（买1送1）",
+        bushenBuyQty,
+        bushenAllowed,
+        bushenActual,
+        bushenResult
+      );
+
+      appendActivityIssue(
+        issueDetails,
+        date_,
+        customerCode,
+        customerName,
+        province,
+        "诺氟沙星胶囊活动",
+        norfloxacinBuyQty,
+        norfloxacinAllowed,
+        norfloxacinActual,
+        norfloxacinResult
       );
 
       if (otherTriggered) {
@@ -658,7 +725,7 @@ function 检查违规数据() {
           otherBuyQty,
           otherAllowed,
           otherActual,
-          otherResult,
+          otherResult
         );
       }
       if (province === "辽宁" && liaoningBinglangBuyQty > 0) {
@@ -672,7 +739,7 @@ function 检查违规数据() {
           liaoningBinglangBuyQty,
           liaoningBinglangAllowed,
           liaoningBinglangActual,
-          lnBinglangResult,
+          lnBinglangResult
         );
       }
       if (province === "辽宁" && liaoningBaweiBuyQty > 0) {
@@ -686,7 +753,7 @@ function 检查违规数据() {
           liaoningBaweiBuyQty,
           liaoningBaweiAllowed,
           liaoningBaweiActual,
-          lnBaweiResult,
+          lnBaweiResult
         );
       }
 
@@ -697,6 +764,8 @@ function 检查违规数据() {
         guilingResult,
         aminoResult,
         fourResult,
+        bushenResult,
+        norfloxacinResult,
         otherResult,
         lnBinglangResult,
         lnBaweiResult,
@@ -742,6 +811,17 @@ function 检查违规数据() {
         fourAllowed,
         fourActual,
         fourResult,
+
+        bushenBuyQty,
+        bushenAllowed,
+        bushenActual,
+        bushenResult,
+
+        norfloxacinBuyQty,
+        norfloxacinAllowed,
+        norfloxacinActual,
+        norfloxacinResult,
+
 
         otherBuyQty,
         groupFloorPrice,
@@ -799,6 +879,14 @@ function 检查违规数据() {
           "四品允许赠送量",
           "四品实际赠送量",
           "四品结果",
+          "补肾丸购买量",
+          "补肾丸允许赠送量",
+          "补肾丸实际赠送量",
+          "补肾丸结果",
+          "诺氟沙星胶囊购买量",
+          "诺氟沙星胶囊允许赠送量",
+          "诺氟沙星胶囊实际赠送量",
+          "诺氟沙星胶囊结果",
           "其他产品购买量",
           "底价金额(取组内一个)",
           "其他产品活动允许赠送量",
@@ -815,7 +903,7 @@ function 检查违规数据() {
           "是否存在违规赠品",
           "综合结果",
         ],
-      ].concat(groupResults),
+      ].concat(groupResults)
     );
 
     write2DArray(
@@ -831,7 +919,7 @@ function 检查违规数据() {
           "数量",
           "问题说明",
         ],
-      ].concat(issueDetails),
+      ].concat(issueDetails)
     );
 
     autoFitSheet(wsGroup);
