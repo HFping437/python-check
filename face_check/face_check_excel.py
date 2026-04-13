@@ -3,16 +3,16 @@
 face_check_excel.py
 
 功能：
-1. 从 Excel / WPS 表格中按“行号”提取嵌入图片（打卡照片）
-2. 从备案照片文件夹中按“工号”查找备案照
+1. 从 Excel / WPS 表格中按“图1”列读取 https 图片地址并下载（打卡照片）
+2. 从备案照片文件夹中按“姓名”查找备案照
 3. 使用 insightface 做人脸检测与比对
 4. 将结果回写到表格并另存为新文件
 
 适用前提：
-- 表格中有“工号”列
-- 表格中有“打卡照片”列（主要用于业务约定和表头识别）
+- 表格中有“姓名”列
+- 表格中有“图1”列（列中是https的图片地址）
 - 一行对应一张打卡图片
-- 备案照片文件夹中的文件名按工号命名，如 10001.jpg / 10001.png
+- 备案照片文件夹中的文件名按姓名命名，如 张三.jpg / 张三.png
 
 运行示例：
 python face_check_excel.py ^
@@ -37,12 +37,24 @@ import zipfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import xml.etree.ElementTree as ET
+import urllib.parse
+import urllib.request
 
-import cv2
+try:
+    import cv2
+except ModuleNotFoundError as e:
+    raise ModuleNotFoundError(
+        "缺少依赖 cv2(opencv)。请先安装：pip install opencv-python"
+    ) from e
 import numpy as np
 from openpyxl import load_workbook
 from openpyxl.worksheet.worksheet import Worksheet
-from insightface.app import FaceAnalysis
+try:
+    from insightface.app import FaceAnalysis
+except ModuleNotFoundError as e:
+    raise ModuleNotFoundError(
+        "缺少依赖 insightface。请先安装：pip install insightface onnxruntime"
+    ) from e
 
 
 # =========================
@@ -70,6 +82,12 @@ def log(msg: str) -> None:
 
 
 def normalize_text(value) -> str:
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def normalize_name(value) -> str:
     if value is None:
         return ""
     return str(value).strip()
@@ -147,6 +165,50 @@ def find_record_image(record_dir: str, employee_id: str) -> Optional[str]:
             return str(f)
 
     return None
+
+
+def find_record_image_by_name(record_dir: str, name: str) -> Optional[str]:
+    if not name:
+        return None
+
+    for ext in SUPPORTED_IMAGE_EXTS:
+        p = os.path.join(record_dir, name + ext)
+        if os.path.exists(p):
+            return p
+
+    record_path = Path(record_dir)
+    if not record_path.exists():
+        return None
+
+    for f in record_path.iterdir():
+        if f.is_file() and f.stem == name and f.suffix.lower() in SUPPORTED_IMAGE_EXTS:
+            return str(f)
+
+    return None
+
+
+def guess_image_ext_from_url(url: str) -> str:
+    try:
+        parsed = urllib.parse.urlparse(url)
+        ext = Path(parsed.path).suffix.lower()
+    except Exception:
+        ext = ""
+    if ext in SUPPORTED_IMAGE_EXTS:
+        return ext
+    return ".jpg"
+
+
+def download_image_to_path(url: str, out_path: str, timeout_seconds: int = 20) -> None:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+        data = resp.read()
+    with open(out_path, "wb") as f:
+        f.write(data)
 
 
 # =========================
@@ -543,50 +605,45 @@ def process_workbook(
     log(f"使用工作表：{sheet_name}")
 
     headers = get_headers(ws, header_row)
-    if "工号" not in headers:
-        raise ValueError("表头中未找到“工号”列")
-    if "打卡照片" not in headers:
-        log("[提示] 表头中未找到“打卡照片”列。程序仍会尝试按工作表中的嵌入图片解析。")
+    if "姓名" not in headers:
+        raise ValueError("表头中未找到“姓名”列")
+    if "图1" not in headers:
+        raise ValueError("表头中未找到“图1”列（https 图片地址）")
 
     headers = ensure_output_columns(ws, header_row, headers)
 
-    # 建临时目录，导出打卡图
+    # 建临时目录，存放打卡图下载文件
     temp_root = tempfile.mkdtemp(prefix="face_check_")
     temp_img_dir = os.path.join(temp_root, "clock_images")
     ensure_dir(temp_img_dir)
 
     try:
-        log("正在提取工作表中的打卡图片...")
-        extractor = ExcelImageExtractor(input_path, temp_img_dir)
-        row_to_clock_img = extractor.extract_images_for_sheet(sheet_name)
-
-        log(f"共提取到 {len(row_to_clock_img)} 张按行映射的图片")
-
         log("正在初始化人脸模型（首次可能稍慢）...")
         engine = FaceEngine()
 
-        id_col = headers["工号"]
+        name_col = headers["姓名"]
+        url_col = headers["图1"]
 
         start_row = header_row + 1
         end_row = ws.max_row
 
         processed = 0
         for row_idx in range(start_row, end_row + 1):
-            employee_id = normalize_employee_id(ws.cell(row_idx, id_col).value)
+            name = normalize_name(ws.cell(row_idx, name_col).value)
+            url = normalize_text(ws.cell(row_idx, url_col).value)
 
-            if not employee_id:
+            if not name:
                 write_result(
                     ws, row_idx, headers,
                     result="无法识别",
                     score=None,
                     face_count=None,
-                    remark="工号为空",
+                    remark="姓名为空",
                 )
-                log(f"[第 {row_idx} 行] 工号为空，已跳过")
+                log(f"[第 {row_idx} 行] 姓名为空，已跳过")
                 continue
 
-            record_img = find_record_image(record_dir, employee_id)
-            clock_img = row_to_clock_img.get(row_idx)
+            record_img = find_record_image_by_name(record_dir, name)
 
             if not record_img:
                 write_result(
@@ -596,18 +653,33 @@ def process_workbook(
                     face_count=None,
                     remark="备案照片不存在",
                 )
-                log(f"[第 {row_idx} 行][工号 {employee_id}] 缺少备案照")
+                log(f"[第 {row_idx} 行][姓名 {name}] 缺少备案照")
                 continue
 
-            if not clock_img or not os.path.exists(clock_img):
+            if not url or not re.match(r"^https?://", url, flags=re.IGNORECASE):
                 write_result(
                     ws, row_idx, headers,
                     result="打卡照缺图",
                     score=None,
                     face_count=None,
-                    remark="当前行未找到打卡照片",
+                    remark="图1 不是有效的 http/https 图片地址",
                 )
-                log(f"[第 {row_idx} 行][工号 {employee_id}] 未找到打卡照片")
+                log(f"[第 {row_idx} 行][姓名 {name}] 图1 无有效图片地址")
+                continue
+
+            clock_ext = guess_image_ext_from_url(url)
+            clock_img = os.path.join(temp_img_dir, f"row_{row_idx}_{name}{clock_ext}")
+            try:
+                download_image_to_path(url, clock_img)
+            except Exception as e:
+                write_result(
+                    ws, row_idx, headers,
+                    result="打卡照缺图",
+                    score=None,
+                    face_count=None,
+                    remark=f"下载打卡照失败: {e}",
+                )
+                log(f"[第 {row_idx} 行][姓名 {name}] 下载打卡照失败：{e}")
                 continue
 
             try:
@@ -620,7 +692,7 @@ def process_workbook(
                     face_count=None,
                     remark=f"备案照读取/识别失败: {e}",
                 )
-                log(f"[第 {row_idx} 行][工号 {employee_id}] 备案照异常：{e}")
+                log(f"[第 {row_idx} 行][姓名 {name}] 备案照异常：{e}")
                 continue
 
             try:
@@ -633,7 +705,7 @@ def process_workbook(
                     face_count=None,
                     remark=f"打卡照读取/识别失败: {e}",
                 )
-                log(f"[第 {row_idx} 行][工号 {employee_id}] 打卡照异常：{e}")
+                log(f"[第 {row_idx} 行][姓名 {name}] 打卡照异常：{e}")
                 continue
 
             result, max_score, face_count, remark = evaluate_face_match(
@@ -654,7 +726,7 @@ def process_workbook(
 
             processed += 1
             log(
-                f"[第 {row_idx} 行][工号 {employee_id}] "
+                f"[第 {row_idx} 行][姓名 {name}] "
                 f"结果={result} 相似度={safe_float_str(max_score)} 人脸数={face_count} 备注={remark}"
             )
 
@@ -678,7 +750,7 @@ def process_workbook(
 def build_arg_parser():
     parser = argparse.ArgumentParser(description="WPS/Excel 打卡照 vs 备案照 人脸比对工具")
     parser.add_argument("--input", required=True, help="输入的 xlsx/xlsm 文件路径")
-    parser.add_argument("--record-dir", required=True, help="备案照片文件夹路径（按工号命名）")
+    parser.add_argument("--record-dir", required=True, help="备案照片文件夹路径（按姓名命名）")
     parser.add_argument("--output", required=True, help="输出文件路径")
     parser.add_argument("--sheet", default=None, help="工作表名称，不传则默认第一个")
     parser.add_argument("--header-row", type=int, default=1, help="表头所在行号，默认 1")
